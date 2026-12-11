@@ -1,0 +1,23 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/build-xcframework.sh
+      - run: ./scripts/bundle-app.sh
+      - run: ditto -c -k --keepParent "build/RN DevTools.app" "build/RN-DevTools-${GITHUB_REF_NAME}.zip"
+      - run: gh release create "$GITHUB_REF_NAME" "build/RN-DevTools-${GITHUB_REF_NAME}.zip" --generate-notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

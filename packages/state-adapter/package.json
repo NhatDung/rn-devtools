@@ -1,0 +1,11 @@
+{
+  "name": "@rndt/state-adapter",
+  "version": "0.1.0",
+  "description": "Dev-only adapter exposing global state stores to the Rust devtools",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "sideEffects": true,
+  "peerDependencies": {},
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "devDependencies": { "typescript": "^5.6.0" }
+}
