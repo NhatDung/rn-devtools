@@ -35,7 +35,7 @@ Also:
 ## Build and run
 
 ```bash
-git clone https://github.com/<you>/rn-devtools.git
+git clone https://github.com/NhatDung/rn-devtools.git
 cd rn-devtools
 
 # Builds the Rust FFI, generates Swift bindings and the XCFramework (needed once, and after any Rust change)
