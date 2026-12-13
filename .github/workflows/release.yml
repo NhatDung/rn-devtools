@@ -17,7 +17,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/build-xcframework.sh
       - run: ./scripts/bundle-app.sh
+        env:
+          APP_VERSION: ${{ github.ref_name }}
       - run: ditto -c -k --keepParent "build/RN DevTools.app" "build/RN-DevTools-${GITHUB_REF_NAME}.zip"
-      - run: gh release create "$GITHUB_REF_NAME" "build/RN-DevTools-${GITHUB_REF_NAME}.zip" --generate-notes
+      # Notes come from the annotated tag message (scripts/release.sh); fall back to generated notes.
+      - run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | sed '1{/^RN DevTools /d;}' | sed '/./,$!d' > notes.md
+          if [ -s notes.md ]; then NOTES=(--notes-file notes.md); else NOTES=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" "build/RN-DevTools-${GITHUB_REF_NAME}.zip" --title "RN DevTools $GITHUB_REF_NAME" "${NOTES[@]}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
