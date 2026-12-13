@@ -1,0 +1,19 @@
+[package]
+name = "rndt-ffi"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "rndt_ffi"
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+rndt-core = { path = "../core" }
+uniffi = { version = "0.33", features = ["tokio", "cli"] }
+tokio.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

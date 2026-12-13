@@ -5,3 +5,5 @@ generated
 swift/.build
 swift/RndtFFI.xcframework
 swift/Sources/RndtCore/rndt_ffi.swift
+.claude
+.codegraph
