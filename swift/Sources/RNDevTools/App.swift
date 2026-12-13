@@ -20,8 +20,10 @@ struct RNDevToolsApp: App {
                 .environment(sources)
                 .environment(agent)
                 .task { agent.start(model: model, sources: sources) }
+                .onOpenURL { url in Task { await model.handleOpenURL(url) } }
                 .frame(minWidth: 900, minHeight: 560)
         }
+        .handlesExternalEvents(matching: ["*"])
     }
 }
 

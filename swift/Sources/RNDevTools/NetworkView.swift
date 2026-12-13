@@ -16,11 +16,11 @@ struct NetworkView: View {
                     Text("Any method").tag("")
                     ForEach(Self.methods, id: \.self) { Text($0).tag($0) }
                 }
-                .labelsHidden().fixedSize()
+                .labelsHidden().pickerStyle(.menu).frame(width: 130)
                 Picker("Status", selection: $model.networkFilter.statusClass) {
                     ForEach(NetworkFilter.StatusClass.allCases) { Text($0 == .any ? "Any status" : $0.rawValue).tag($0) }
                 }
-                .labelsHidden().fixedSize()
+                .labelsHidden().pickerStyle(.menu).frame(width: 130)
                 Toggle("Failed", isOn: $model.networkFilter.failedOnly).toggleStyle(.checkbox)
                 Menu("Export", systemImage: "square.and.arrow.up") {
                     Toggle("Include response bodies", isOn: $includeBodies)

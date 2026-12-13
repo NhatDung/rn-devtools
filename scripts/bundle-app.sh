@@ -35,6 +35,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>dev.rndt.RNDevTools</string>
+    <key>CFBundleURLSchemes</key><array><string>rndevtools</string></array>
+  </dict></array>
 </dict>
 </plist>
 PLIST

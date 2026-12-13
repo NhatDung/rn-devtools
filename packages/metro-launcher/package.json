@@ -1,0 +1,7 @@
+{
+  "name": "@rndt/metro-launcher",
+  "version": "0.1.0",
+  "description": "Metro plugin: make 'Open DevTools' (dev menu / j key) open RN DevTools instead of React Native DevTools",
+  "main": "index.js",
+  "license": "MIT"
+}

@@ -240,11 +240,102 @@ final class DevtoolsModel {
     /// Set by the Performance tab; when false heap sampling drops from 2 s to 10 s.
     @ObservationIgnored var performanceVisible = false
 
-    /// Main JS runtimes first; helper runtimes (Reanimated, etc.) are listed after.
-    var mainTargets: [TargetInfo] {
-        targets.filter { $0.title.hasPrefix("React Native Bridge") }.sorted { page($0) < page($1) }
+    var frameState: FrameRecordingState = .idle
+    var frameError: String?
+    var frameData: FrameRecordingData?
+    var selectedFrameSeq: UInt64?
+    /// Screenshot bytes and decoded images live outside observation so they never trigger view updates.
+    @ObservationIgnored let frameImages = FrameImageStore()
+    @ObservationIgnored private var frameAutoStop: Task<Void, Never>?
+    /// Bumped on every start and reset; async completions compare it so stale ones are discarded.
+    @ObservationIgnored private var frameGeneration = 0
+    static let maxFrameRecordingSeconds = 60
+
+    func startFrameRecording() async {
+        guard let d = devtools, frameState == .idle else { return }
+        frameState = .starting
+        clearFrameRecording()
+        frameGeneration += 1
+        let token = frameGeneration
+        do {
+            try await d.startFrameRecording()
+        } catch {
+            if token == frameGeneration { frameState = .idle; frameError = error.localizedDescription }
+            return
+        }
+        guard token == frameGeneration else {
+            // Disconnected or reset while starting: don't leave a Tracing session behind.
+            Task { _ = try? await d.stopFrameRecording() }
+            return
+        }
+        frameState = .recording(Date())
+        frameAutoStop = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.maxFrameRecordingSeconds))
+            if !Task.isCancelled, self?.frameGeneration == token { await self?.stopFrameRecording() }
+        }
     }
-    var otherTargets: [TargetInfo] { targets.filter { !$0.title.hasPrefix("React Native Bridge") } }
+
+    func stopFrameRecording() async {
+        guard case let .recording(start) = frameState else { return }
+        guard let d = devtools else { frameState = .idle; frameError = "not connected"; return }
+        frameAutoStop?.cancel()
+        frameAutoStop = nil
+        frameState = .collecting
+        let token = frameGeneration
+        do {
+            let r = try await d.stopFrameRecording()
+            guard token == frameGeneration else { return }
+            frameImages.set(r.screenshots)
+            frameData = FrameRecordingData(r)
+            selectedFrameSeq = frameData?.worstFrame?.seq
+            frameState = .idle
+        } catch {
+            guard token == frameGeneration else { return }
+            let msg = error.localizedDescription
+            frameError = msg
+            // Stay recoverable: let the user press Stop again unless the session is gone.
+            let gone = ["not started", "not been started", "closed", "not connected"].contains { msg.lowercased().contains($0) }
+            frameState = gone ? .idle : .recording(start)
+        }
+    }
+
+    func clearFrameRecording() {
+        frameData = nil
+        frameError = nil
+        selectedFrameSeq = nil
+        frameImages.removeAll()
+    }
+
+    fileprivate func dropFrameRecordingOnConnectionLoss() {
+        guard frameState != .idle else { return }
+        frameGeneration += 1
+        frameAutoStop?.cancel()
+        frameAutoStop = nil
+        frameState = .idle
+        frameError = "Connection lost; the frame recording was discarded."
+    }
+
+    private func resetFrameRecording() {
+        let wasActive = frameState != .idle
+        frameGeneration += 1
+        frameAutoStop?.cancel()
+        frameAutoStop = nil
+        frameState = .idle
+        clearFrameRecording()
+        // Leave no Tracing session behind: RN allows only one.
+        if wasActive, let d = devtools { Task { _ = try? await d.stopFrameRecording() } }
+    }
+
+    /// Main JS runtimes first; helper runtimes (Reanimated worklets, etc.) are listed after.
+    /// Bridgeless RN titles the main runtime after the app bundle id, so classify by exclusion.
+    private func isHelper(_ t: TargetInfo) -> Bool {
+        let s = (t.title + " " + t.description).lowercased()
+        return ["reanimated", "worklet", "ui runtime", "experimental (improved"].contains { s.contains($0) }
+    }
+    var mainTargets: [TargetInfo] {
+        targets.filter { !isHelper($0) }.sorted { page($0) < page($1) }
+    }
+    var otherTargets: [TargetInfo] { targets.filter { isHelper($0) } }
 
     /// Metro ids look like `<device>-<page>`; the page number is what distinguishes duplicate titles.
     func page(_ t: TargetInfo) -> Int { Int(t.id.split(separator: "-").last ?? "") ?? 0 }
@@ -314,8 +405,11 @@ final class DevtoolsModel {
     /// Reconnects to the last-used runtime; if several pages match, probes to pick the active one.
     func autoConnectOnLaunch() async {
         await refreshTargets()
-        guard !connected, let sig = UserDefaults.standard.string(forKey: Self.lastTargetKey) else { return }
-        let candidates = targets.filter { signature($0) == sig }
+        guard !connected else { return }
+        let sig = UserDefaults.standard.string(forKey: Self.lastTargetKey)
+        var candidates = sig.map { s in targets.filter { signature($0) == s } } ?? []
+        // A different app than last time (e.g. new bundle id): fall back to the main runtimes.
+        if candidates.isEmpty { candidates = mainTargets }
         if candidates.count == 1 {
             await connect(candidates[0])
         } else if candidates.count > 1 {
@@ -361,6 +455,7 @@ final class DevtoolsModel {
     }
 
     func connect(_ target: TargetInfo) async {
+        resetFrameRecording()
         devtools?.disconnect()
         do {
             let bridge = ListenerBridge(model: self)
@@ -374,6 +469,7 @@ final class DevtoolsModel {
     }
 
     func disconnect() {
+        resetFrameRecording()
         devtools?.disconnect()
         heapTask?.cancel()
         heapTask = nil
@@ -770,9 +866,11 @@ final class DevtoolsModel {
         case let .reconnecting(attempt):
             connected = false
             status = "Reconnecting… (attempt \(attempt))"
+            dropFrameRecordingOnConnectionLoss()
         case .disconnected:
             connected = false
             status = "Disconnected"
+            dropFrameRecordingOnConnectionLoss()
             devtools = nil
         }
     }

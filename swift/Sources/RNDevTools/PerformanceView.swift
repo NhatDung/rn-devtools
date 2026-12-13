@@ -33,6 +33,7 @@ struct PerformanceView: View {
             VStack(alignment: .leading, spacing: 16) {
                 summary(s)
                 heapChart
+                FrameTimingsView()
                 if hasAdapter {
                     fpsChart(s)
                     lagChart(s)

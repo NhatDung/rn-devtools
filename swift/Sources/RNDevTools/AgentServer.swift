@@ -208,6 +208,14 @@ final class AgentServer {
                              "messageContains": ("string", "only errors whose text contains this (case-insensitive)"),
                              "windowSeconds": ("integer", "network correlation window around the error, default 10, 1-60"),
                              "nearbySeconds": ("integer", "console correlation window, default 5, 0-30")])),
+        Tool(name: "get_frame_timings", description: "Frame timings from the last Performance-tab frame recording (RN Fusebox Tracing; stable in RN 0.89): summary stats plus the worst frames. No images; use get_frame_screenshot for one frame.",
+             schema: schema(["worst": ("integer", "number of slowest frames to return, default 20, 1-200")])),
+        Tool(name: "get_frame_screenshot", description: "Base64 screenshot captured for one frame of the last recording (seq from get_frame_timings). Returns the nearest earlier screenshot if that frame has none; downscales to JPEG if the encoded size exceeds 1 MB.",
+             schema: schema(["seq": ("integer", "frame sequence id")], required: ["seq"])),
+        Tool(name: "start_frame_recording", description: "WRITE: start recording frame timings and screenshots (adds overhead; auto-stops after 60 s). Disabled unless the user enabled writes in the Agent menu.",
+             schema: schema()),
+        Tool(name: "stop_frame_recording", description: "WRITE: stop the frame recording and collect results (can take a few seconds), then read them with get_frame_timings. Disabled unless the user enabled writes in the Agent menu.",
+             schema: schema()),
         Tool(name: "set_state_path", description: "WRITE: set one value in a store. Disabled unless the user enabled writes in the Agent menu.",
              schema: schema(["store": ("string", "store id"), "path": ("string", "dotted path"), "value_json": ("string", "JSON value")],
                             required: ["store", "path", "value_json"])),
@@ -450,6 +458,62 @@ final class AgentServer {
         case "explain_error":
             return await explainError(model, errorIndex: int("errorIndex", 0), contains: str("messageContains"),
                                 window: min(60, max(1, int("windowSeconds", 10))), nearby: min(30, max(0, int("nearbySeconds", 5))))
+        case "get_frame_timings":
+            guard let d = model.frameData else {
+                return Result(text: "no frame recording yet. Record in the Performance tab, or call start_frame_recording then stop_frame_recording (needs 'Allow agent writes').", isError: true)
+            }
+            let n = min(200, max(1, int("worst", 20)))
+            let t0 = d.frames.first?.startUs ?? 0
+            let worst = d.frames.filter { !$0.idle }.sorted { $0.durationMs > $1.durationMs }.prefix(n).map { f -> [String: Any] in
+                ["seq": f.seq, "durationMs": (f.durationMs * 100).rounded() / 100, "tSeconds": ((f.startUs - t0) / 10_000).rounded() / 100,
+                 "hasScreenshot": f.hasScreenshot]
+            }
+            let st = d.stats
+            var out: [String: Any] = [
+                "summary": ["frames": st.frames, "idleFrames": st.idleFrames, "avgFps": (st.avgFps * 10).rounded() / 10,
+                            "p50Ms": (st.p50 * 100).rounded() / 100, "p95Ms": (st.p95 * 100).rounded() / 100, "maxMs": (st.max * 100).rounded() / 100,
+                            "jankyOver16_7ms": st.janky, "frozenOver33ms": st.frozen, "droppedEstimate": st.dropped,
+                            "screenshots": d.shotSeqs.count, "dataLoss": d.dataLoss, "thinned": d.truncated],
+                "worstFrames": worst,
+            ]
+            if let e = model.frameError { out["lastError"] = e }
+            return json(out)
+
+        case "get_frame_screenshot":
+            guard model.frameData != nil else { return Result(text: "no frame recording yet", isError: true) }
+            guard let raw = str("seq"), let seq = UInt64(raw) else { return Result(text: "seq (non-negative integer) required", isError: true) }
+            guard let d = model.frameData, let f = d.frame(seq: seq) else { return Result(text: "unknown frame seq \(seq)", isError: true) }
+            guard let shot = f.hasScreenshot ? seq : d.screenshotSeq(for: seq), let bytes = model.frameImages.bytes(shot) else {
+                return Result(text: "no screenshots were captured in this recording", isError: true)
+            }
+            let limit = 1_048_576
+            var out = bytes
+            var mime = bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "image/png" : "image/jpeg"
+            var downscaled = false
+            if (bytes.count + 2) / 3 * 4 > limit {
+                guard let small = FrameImageStore.shrunk(bytes, maxEncodedBytes: limit) else {
+                    return Result(text: "screenshot too large even after downscaling (limit \(limit) bytes encoded)", isError: true)
+                }
+                out = small; mime = "image/jpeg"; downscaled = true
+            }
+            return json(["seq": seq, "screenshotSeq": shot, "exact": shot == seq, "mime": mime, "bytes": out.count,
+                         "downscaled": downscaled, "base64": out.base64EncodedString()])
+
+        case "start_frame_recording":
+            guard allowWrites else { return Result(text: "writes are disabled. Ask the user to enable 'Allow agent writes' in the Agent menu.", isError: true) }
+            guard model.connected else { return Result(text: "not connected", isError: true) }
+            if model.frameState != .idle { return Result(text: "a frame recording is already in progress", isError: true) }
+            await model.startFrameRecording()
+            if let e = model.frameError { return Result(text: e, isError: true) }
+            return Result(text: "recording started (auto-stops after \(DevtoolsModel.maxFrameRecordingSeconds) s). Call stop_frame_recording when done.")
+
+        case "stop_frame_recording":
+            guard allowWrites else { return Result(text: "writes are disabled. Ask the user to enable 'Allow agent writes' in the Agent menu.", isError: true) }
+            guard case .recording = model.frameState else { return Result(text: "no frame recording in progress", isError: true) }
+            await model.stopFrameRecording()
+            if let e = model.frameError { return Result(text: e, isError: true) }
+            return Result(text: "stopped; \(model.frameData?.stats.frames ?? 0) frames collected. Read them with get_frame_timings.")
+
         case "set_state_path":
             guard allowWrites else { return Result(text: "writes are disabled. Ask the user to enable 'Allow agent writes' in the Agent menu.", isError: true) }
             guard let store = str("store"), let path = str("path"), let v = str("value_json") else { return Result(text: "store, path, value_json required", isError: true) }

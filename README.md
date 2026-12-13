@@ -12,7 +12,7 @@ A native macOS debugger for React Native (Hermes) apps. The core is written in R
 | **State** | Inspect, search and edit Zustand / Redux stores. Changed values are highlighted, double-click edits a leaf, with a JSON editor, history, and set-path / dispatch actions. |
 | **Navigation** | React Navigation state, route tree, current screen and breadcrumb, params, navigate / go back, history. Resolves the screen's source file from the registered tree and opens it in VS Code. |
 | **React Query** | Queries and mutations with status, data, observers and request URL (matched to the Network tab). Refetch / invalidate / remove / reset. Disabled when the adapter isn't registered. |
-| **Performance** | JS heap over time (polled via CDP, no app changes) with a Collect garbage button. With `performanceAdapter()` registered: JS FPS, worst frame and event-loop lag charts. |
+| **Performance** | JS heap over time (polled via CDP, no app changes) with a Collect garbage button. With `performanceAdapter()` registered: JS FPS, worst frame and event-loop lag charts. **Frame timings and screenshots**: Record / Stop captures native frame durations (bar chart with 16.7 / 33 ms lines, FPS, p50/p95/max, janky, frozen and dropped counts) and a screenshot filmstrip; click a bar or thumbnail for the large screenshot. Needs RN with Fusebox Tracing (stable in 0.89). Frames arrive in one batch when you stop; recordings auto-stop after 60 s. |
 | **Components** | React component tree (built on demand, up to 5000 nodes) with search; selecting a node shows props, state, hooks, context and source. Needs `reactAdapter()`. |
 | **Renders** | Re-render counts per component (10 s / 60 s / all window), self render time when React profiling is available, wasted renders and the last reason (props: keys, state, hooks, context, parent). Needs `reactAdapter()`. |
 | **Console** | App console output with levels, JSON lines rendered as a tree. |
@@ -24,6 +24,32 @@ Also:
 - Large-data handling: batched updates, lazy tree rendering, capped history.
 - Copy anywhere: select text in rows, right-click for Copy key, value or path, or use *Select text* / *Copy all*.
 - **Agent menu (MCP)**: see [AI agents](#ai-agents-mcp).
+
+## Compared with React Native DevTools
+
+RN DevTools is a companion, not a replacement: it covers app-level data (state, navigation, queries) and AI-agent access, while React Native DevTools remains the tool for breakpoints and deep profiling. Both can be connected at once on RN 0.85+ (Metro supports multiple CDP connections); on older versions Metro allows one debugger per device.
+
+| Capability | RN DevTools (this app) | React Native DevTools (built in) |
+| --- | --- | --- |
+| Console output | Yes, levels, JSON tree, symbolicated stacks. No REPL. | Yes, with an evaluation prompt |
+| Breakpoints, stepping, Sources | No | Yes |
+| Network inspector | Yes: filters, HAR export, cURL copy, body cache. Needs a runtime with native `Network.*` events. | Yes (stable from 0.83) |
+| Request mocking / throttling | No | Throttling in the Performance panel only |
+| App state (Zustand / Redux): view, edit, history, diff, time travel | **Yes** | No |
+| React Navigation tree, params, navigate | **Yes** | No |
+| React Query cache and actions | **Yes** | No |
+| React component tree and props | Yes (needs `reactAdapter()`, tree capped at 5000 nodes) | Yes, full React DevTools Components panel |
+| Re-render counts and reasons | Basic counts per component (needs `reactAdapter()`) | Full React Profiler with flame graph |
+| JS heap over time | Yes, plus Collect garbage | Memory panel with heap snapshots and allocation tracking |
+| JS FPS and event-loop lag | Yes (needs `performanceAdapter()`) | Via performance traces |
+| Native frame timings and screenshots | Yes, record then view (needs RN with Fusebox Tracing, stable in 0.89) | Yes, in the Performance panel (0.89) |
+| CPU profile, flame chart, React Scheduler tracks | No | Yes (Performance panel, 0.83+) |
+| AI agent access (MCP) to all captured data | **Yes**, local MCP server with redaction and write gating | No |
+| Open from the app's dev menu / `j` | Yes, with `@rndt/metro-launcher` | Default |
+| Platforms | macOS only | macOS, Windows, Linux |
+| Maturity | Early; tested on RN 0.76 | Maintained by Meta, ships with React Native |
+
+Practical split: use React Native DevTools to pause code, profile CPU or memory and read the full React Profiler. Use RN DevTools to watch and edit state, navigation and queries, export HAR, record frame timings, and let an AI agent read all of it.
 
 ## Requirements
 
@@ -82,6 +108,17 @@ if (__DEV__) {
 
 The adapter talks to the debugger via a Hermes runtime binding, so it adds no network server to your app.
 
+### Open DevTools from the app menu
+
+The app registers the `rndevtools://` URL scheme. To make the in-app dev menu's "Open DevTools" (and `j` in the Metro terminal) open RN DevTools instead of React Native DevTools, wrap your Metro config:
+
+```js
+const {withRNDevTools} = require('/path/to/rn-devtools/packages/metro-launcher');
+module.exports = withRNDevTools(mergeConfig(getDefaultConfig(__dirname), config));
+```
+
+macOS only. If RN DevTools can't be launched, Metro falls back to React Native DevTools. Set `RNDT_LAUNCHER=0` to disable.
+
 ### Navigation source file
 
 Click **Choose project…** in the Navigation tab and pick your app's repository. Screens are resolved from the live navigator tree to `<Screen name component>` declarations, and can be opened in VS Code, Finder or copied.
@@ -119,6 +156,9 @@ For GitHub Copilot CLI or VS Code, add the same HTTP server URL through their MC
 | `get_component_props` | Props, state, hooks, context and source of one component by id or name (secrets redacted) |
 | `get_render_stats` | Re-render counts, timings and reasons per component, sortable |
 | `get_performance` | JS heap samples, plus JS FPS and event-loop lag when `performanceAdapter` is registered |
+| `get_frame_timings` | Summary and worst frames (`worst`, default 20, max 200) of the last frame recording, no images |
+| `get_frame_screenshot` | Base64 screenshot for one frame (`seq`); downscaled to JPEG (about 1280 px) when the encoded size exceeds 1 MB |
+| `start_frame_recording` / `stop_frame_recording` | **Write**: record frames and screenshots. Disabled until you enable **Allow agent writes** |
 | `get_console` | Console logs, filter by level or text |
 | `explain_error` | Read-only debugging bundle for a console error (see below) |
 | `set_state_path` | **Write** a state value. Disabled until you enable **Allow agent writes** |
@@ -149,6 +189,7 @@ Generated files (`generated/`, `swift/RndtFFI.xcframework`, `swift/Sources/RndtC
 - **"Connect failed" / nothing connects**: another debugger holds the device. Close it, then Refresh.
 - **Several `React Native Bridge` entries**: use *Detect active runtime*; stale ones are leftovers from reloads.
 - **Performance tab shows heap only**: register `performanceAdapter()` for FPS and lag. UI-thread FPS isn't measured (it needs a native module).
+- **Frame recording fails or "needs RN with Fusebox Tracing"**: frame timings need an RN version with the Tracing domain (stable in 0.89; earlier behind `fuseboxFrameRecordingEnabled`; older versions such as 0.76 don't have it). Only one Tracing session can exist, and Metro allows one debugger per device, so close React Native DevTools or other debuggers first. Recording and screenshots add overhead to the app, so treat absolute numbers as approximate.
 - **State tab empty**: the adapter isn't registered, or the app hasn't reloaded since you added it.
 - **Linker warnings about macOS version**: harmless; the Rust library is built with a newer deployment target than the Swift package.
 - **Port 9230 busy**: set `defaults write <bundle id> rndt.agentPort <port>` and relaunch.
